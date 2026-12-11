@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Start SQL Server 2022, MySQL 8.4 and PostgreSQL 17
+        run: docker compose up -d --wait
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests
+      - run: ruff format --check src tests
+      - name: Create source databases and the warehouse schema
+        run: rdp init
+      - name: Tests (real SQL Server, MySQL binlog and PostgreSQL)
+        run: pytest -p no:warnings
+      - name: "End to end: two days of history, then a minute of live traffic while syncing every 5 s"
+        run: |
+          rdp seed --days 2
+          rdp sync
+          rdp simulate --seconds 60 --interval 0.5 &
+          sim=$!
+          for i in $(seq 1 12); do rdp sync; sleep 5; done
+          wait $sim
+          rdp sync
+          rdp reconcile
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200

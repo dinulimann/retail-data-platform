@@ -1,0 +1,55 @@
+# SQL Server 2022 is x86-64 only. On Apple Silicon without Rosetta, put
+#   MSSQL_IMAGE=mcr.microsoft.com/azure-sql-edge:latest
+# in .env to run the ARM build of the same engine locally. CI runs SQL Server 2022.
+services:
+  mssql:
+    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_PASSWORD:-Retail_Dev_2026!}
+      MSSQL_MEMORY_LIMIT_MB: "1024"
+    ports:
+      - "127.0.0.1:5595:1433"
+    volumes:
+      - mssql:/var/opt/mssql
+
+  mysql:
+    image: mysql:8.4
+    command:
+      # column names in row events, so CDC does not have to guess them
+      - --binlog-row-metadata=FULL
+      - --binlog-expire-logs-seconds=604800
+      - --max-binlog-size=104857600
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-Retail_Dev_2026!}
+    ports:
+      - "127.0.0.1:3396:3306"
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_PASSWORD:-Retail_Dev_2026!}"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  warehouse:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: dw
+      POSTGRES_PASSWORD: dw
+      POSTGRES_DB: dw
+    ports:
+      - "127.0.0.1:5596:5432"
+    volumes:
+      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
+      - warehouse:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dw -d dw"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  mssql:
+  mysql:
+  warehouse:
