@@ -49,7 +49,93 @@ services:
       timeout: 3s
       retries: 30
 
+  # --- the running platform: `docker compose --profile stack up -d --build` ---------
+
+  setup:
+    profiles: [stack]
+    build: .
+    image: retail-data-platform
+    command: ["init"]
+    environment: &app-env
+      MSSQL_HOST: mssql
+      MSSQL_PORT: "1433"
+      MSSQL_PASSWORD: ${MSSQL_PASSWORD:-Retail_Dev_2026!}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-Retail_Dev_2026!}
+      WAREHOUSE_URL: postgresql://dw:dw@warehouse:5432/dw
+    depends_on:
+      mssql: {condition: service_started}
+      mysql: {condition: service_healthy}
+      warehouse: {condition: service_healthy}
+
+  pipeline:
+    profiles: [stack]
+    image: retail-data-platform
+    command: ["run", "--sync-every", "${SYNC_EVERY:-10}", "--dbt-every", "${DBT_EVERY:-60}", "--reconcile-every", "${RECONCILE_EVERY:-120}"]
+    environment: *app-env
+    ports:
+      - "127.0.0.1:9598:9598"
+    restart: unless-stopped
+    depends_on:
+      setup: {condition: service_completed_successfully}
+
+  simulator:
+    profiles: [stack]
+    image: retail-data-platform
+    command: ["simulate", "--interval", "${SIMULATE_INTERVAL:-1}"]
+    environment: *app-env
+    restart: unless-stopped
+    depends_on:
+      setup: {condition: service_completed_successfully}
+
+  alert-sink:
+    profiles: [stack]
+    image: retail-data-platform
+    command: ["alert-sink"]
+    environment: *app-env
+    restart: unless-stopped
+    depends_on:
+      setup: {condition: service_completed_successfully}
+
+  prometheus:
+    profiles: [stack]
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:9590:9090"
+
+  alertmanager:
+    profiles: [stack]
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes:
+      - ./monitoring/alertmanager:/etc/alertmanager:ro
+    ports:
+      - "127.0.0.1:9593:9093"
+
+  grafana:
+    profiles: [stack]
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pipeline.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3590:3000"
+
 volumes:
   mssql:
   mysql:
   warehouse:
+  prometheus:

@@ -1,0 +1,87 @@
+# promtool test rules monitoring/prometheus/tests/pipeline.test.yml
+rule_files: [../rules/pipeline.yml]
+evaluation_interval: 1m
+
+tests:
+  - name: a long POS transaction warns after it has been open two minutes, for a minute
+    interval: 1m
+    input_series:
+      - series: rdp_mssql_oldest_transaction_seconds{job="pipeline"}
+        values: 0 0 60 130 190 250 0
+    alert_rule_test:
+      - {eval_time: 3m, alertname: LongTransactionOnPOS, exp_alerts: []}
+      - eval_time: 4m
+        alertname: LongTransactionOnPOS
+        exp_alerts:
+          - exp_labels: {severity: warning, source: pos, job: pipeline}
+            exp_annotations:
+              summary: A POS write transaction has been open for 3m 10s
+              impact: "Extraction cannot read past MIN_ACTIVE_ROWVERSION(): store sales stop arriving although every sync succeeds."
+              runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/long-transaction.md
+      - {eval_time: 6m, alertname: LongTransactionOnPOS, exp_alerts: []}
+
+  - name: mismatches that come and go (rows in flight) never page; one that stays does
+    interval: 1m
+    input_series:
+      - series: rdp_reconcile_mismatched_rows{table="shop.orders", kind="different"}
+        values: 2 0 3 0 1 0 2 0
+      - series: rdp_reconcile_mismatched_rows{table="pos.sales", kind="missing"}
+        values: 0 4 4 4 4 4 4 4
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: WarehouseMismatch
+        exp_alerts:
+          - exp_labels: {severity: critical, table: pos.sales}
+            exp_annotations:
+              summary: 4 rows of pos.sales differ between source and warehouse
+              impact: Reports built on pos.sales are wrong, not just late.
+              runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/warehouse-mismatch.md
+
+  - name: a source that stops syncing pages after two minutes, plus one for confirmation
+    interval: 1m
+    input_series:
+      # last success keeps up with the clock for 3 minutes, then freezes at 180
+      - series: rdp_last_success_timestamp_seconds{source="shop"}
+        values: 0 60 120 180 180 180 180 180 180
+    alert_rule_test:
+      - {eval_time: 5m, alertname: PipelineStalled, exp_alerts: []}
+      - eval_time: 7m
+        alertname: PipelineStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, source: shop}
+            exp_annotations:
+              summary: No successful shop sync for 4m 0s
+              impact: shop data in the warehouse is getting older by the minute.
+              runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/pipeline-stalled.md
+
+  - name: a purged binlog pages at once
+    interval: 1m
+    input_series:
+      - series: rdp_cdc_binlog_gone
+        values: 0 1 1
+    alert_rule_test:
+      - {eval_time: 0m, alertname: BinlogPurgedBeforeRead, exp_alerts: []}
+      - eval_time: 1m
+        alertname: BinlogPurgedBeforeRead
+        exp_alerts:
+          - exp_labels: {severity: critical, source: shop}
+            exp_annotations:
+              summary: The binlog file the shop checkpoint needs has been purged
+              impact: Online orders stop arriving, and changes in the purged range can only be recovered by a re-snapshot.
+              runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/binlog-purged.md
+
+  - name: deadlocks counted from a cumulative server counter, across a server restart
+    interval: 1m
+    input_series:
+      - series: rdp_mssql_deadlocks
+        values: 10 10 11 13 0 3 4
+    alert_rule_test:
+      - {eval_time: 3m, alertname: DeadlocksOnPOS, exp_alerts: []}
+      - eval_time: 6m
+        alertname: DeadlocksOnPOS
+        exp_alerts:
+          - exp_labels: {severity: warning, source: pos}
+            exp_annotations:
+              summary: 7.583 deadlocks on the POS SQL Server in 10 minutes
+              impact: Tills retry or fail sales; the extractor itself never takes locks (READ_COMMITTED_SNAPSHOT).
+              runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/deadlocks.md

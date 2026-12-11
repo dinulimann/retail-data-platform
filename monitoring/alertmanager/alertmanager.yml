@@ -1,0 +1,37 @@
+# Every alert is recorded in the warehouse (ops.alerts) by the alert sink, which
+# makes the incident timeline queryable next to ops.runs. Critical alerts would
+# also page someone; the on-call receiver is where a pager or chat webhook goes.
+route:
+  receiver: warehouse-log
+  group_by: [alertname, source, table]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: on-call
+      group_wait: 5s
+      repeat_interval: 1h
+
+receivers:
+  - name: warehouse-log
+    webhook_configs:
+      - url: http://alert-sink:9599/
+        send_resolved: true
+  - name: on-call
+    webhook_configs:
+      - url: http://alert-sink:9599/
+        send_resolved: true
+      # - url: https://pager.example/hook   (PagerDuty, Opsgenie, Slack, Telegram…)
+
+inhibit_rules:
+  # A database that is down explains why its syncs fail and stall: page once, for the cause.
+  - source_matchers: [alertname="SourceDown"]
+    target_matchers: [alertname=~"PipelineStalled|SyncFailing"]
+    equal: [source]
+  # A pipeline that is down explains every staleness alert.
+  - source_matchers: [alertname="PipelineDown"]
+    target_matchers: [alertname=~"MartsStale|ReconcileNotRunning|PipelineStalled"]
+  # A long POS transaction explains a POS backlog that grows while nothing is read.
+  - source_matchers: [alertname="LongTransactionOnPOS"]
+    target_matchers: [alertname="POSBacklogHigh"]

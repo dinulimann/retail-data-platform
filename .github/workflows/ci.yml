@@ -19,8 +19,8 @@ jobs:
       - name: Start SQL Server 2022, MySQL 8.4 and PostgreSQL 17
         run: docker compose up -d --wait
       - run: pip install -e ".[dev,transform]"
-      - run: ruff check src tests
-      - run: ruff format --check src tests
+      - run: ruff check src tests scripts monitoring
+      - run: ruff format --check src tests scripts monitoring
       - name: Create source databases and the warehouse schema
         run: rdp init
       - name: dbt project parses
@@ -44,3 +44,27 @@ jobs:
       - name: Logs on failure
         if: failure()
         run: docker compose logs --tail 200
+
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prometheus config and alert rules, with unit tests for the rules
+        run: |
+          docker run --rm -v "$PWD/monitoring/prometheus:/p" --entrypoint promtool prom/prometheus:v3.17.0 check config /p/prometheus.yml
+          docker run --rm -v "$PWD/monitoring/prometheus:/p" --entrypoint promtool prom/prometheus:v3.17.0 test rules /p/tests/pipeline.test.yml
+      - name: Alertmanager config
+        run: docker run --rm -v "$PWD/monitoring/alertmanager:/a" --entrypoint amtool prom/alertmanager:v0.35.1 check-config /a/alertmanager.yml
+      - name: Dashboards match their generator
+        run: |
+          python3 monitoring/grafana/build_dashboards.py
+          git diff --exit-code monitoring/grafana/dashboards
+      - name: "Whole platform up: sources, pipeline, simulator, Prometheus, Alertmanager, Grafana"
+        run: |
+          docker compose --profile stack up -d --build
+          docker compose run --rm setup seed --days 3
+      - name: Smoke test (synced, built, reconciled, scraped, every dashboard query runs)
+        run: python3 scripts/check_stack.py
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile stack logs --tail 100

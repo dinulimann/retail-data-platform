@@ -11,8 +11,8 @@ The project is being built in stages. Each stage is pushed with green CI.
 |---|---|---|
 | 1 | Extract and load: SQL Server incremental by rowversion, MySQL CDC from the binlog, exactly-once landing, reconciliation | done |
 | 2 | dbt models: unified sales, stock, price and customer history, tests | done |
-| 3 | Monitoring: metrics, alerts, Grafana dashboards, runbooks | next |
-| 4 | Rehearsed incidents: injected failures, detection, recovery, RCA write-ups | planned |
+| 3 | Monitoring: metrics, alerts, Grafana dashboards, runbooks | done |
+| 4 | Rehearsed incidents: injected failures, detection, recovery, RCA write-ups | next |
 
 ## Stage 1: getting the data out, without losing or doubling a row
 
@@ -130,6 +130,63 @@ accepted values:
 - daily revenue in the mart equals revenue counted straight from staging
 - each type 2 key has exactly one current version
 
+## Stage 3: monitoring, alerting, runbooks
+
+```
+             metrics :9598                 rules               webhook
+rdp run ──────────────────► Prometheus ─────────► Alertmanager ─────────► alert sink ──► ops.alerts
+ │ sync pos, sync shop          │                                                   (incident timeline,
+ │ (independently)              ▼                                                    in the warehouse)
+ │ dbt build, reconcile      Grafana ◄── marts (read-only role)
+ │ probes: long txns, deadlocks, CDC lag, purged binlog
+```
+
+`docker compose --profile stack up -d --build` runs the whole platform: the
+sources, the pipeline, a simulator that keeps the business going, Prometheus,
+Alertmanager and Grafana (http://127.0.0.1:3590, two dashboards: pipeline
+operations and sales).
+
+**Each source is synced on its own.** With MySQL down, store sales keep
+arriving; only the shop stalls, and only one alert pages.
+
+**Signals that come before an incident, not just after it:**
+
+| Metric | Why it matters |
+|---|---|
+| `rdp_mssql_oldest_transaction_seconds` | an open POS transaction holds `MIN_ACTIVE_ROWVERSION()` back: every sync succeeds, nothing new arrives |
+| `rdp_backlog_rows` | committed POS rows past the checkpoint; rising while nothing is read is the signature of the line above |
+| `rdp_cdc_lag_bytes`, `rdp_cdc_binlog_gone` | binlog bytes behind, and whether the file the checkpoint needs still exists |
+| `rdp_mssql_deadlocks` | from SQL Server's own counter |
+| `rdp_reconcile_mismatched_rows` | rows that still differ after three syncs in a row; rows in flight do not count |
+| `rdp_dbt_last_build_ok`, `rdp_dbt_failed_nodes` | a failing business test is visible without reading logs |
+
+**Reconciliation under live traffic.** A full row-by-row comparison while the
+shop keeps writing always finds rows in flight: about 260 per run here. Each
+run now syncs and re-checks only the flagged keys, up to three times. Six runs
+under heavy traffic reported 0, and the alert additionally needs two runs to
+agree.
+
+**13 alert rules, unit-tested.** `promtool test rules` replays series and
+checks when each alert fires, and when it must stay quiet. One test caught a
+threshold that `increase()` extrapolation crossed with 3 real deadlocks.
+Alertmanager suppresses consequences while their cause is firing:
+SourceDown silences that source's sync alerts, PipelineDown silences staleness,
+and a long transaction silences the backlog alert.
+
+**A runbook for every alert** in [docs/runbooks](docs/runbooks/): what it
+means, what is affected, how to confirm, how to fix, how to verify, and what
+not to do (for example, never move the checkpoint past a long transaction).
+
+**Rehearsed while building:**
+
+- Stopping MySQL: SourceDown was recorded after 82 s while POS kept syncing.
+  The resulting sync alerts were suppressed.
+- A test run that purged the binlog under the live stack:
+  BinlogPurgedBeforeRead fired 15 s later. The runbook's three commands fixed
+  it, and it resolved 30 s after that.
+
+Stage 4 turns these into scripted drills.
+
 ## Run it
 
 ```bash
@@ -147,6 +204,19 @@ rdp reconcile                 # row-by-row comparison, exit 1 on any mismatch
 cd transform && dbt build --profiles-dir .   # 15 models, 25 tests
 ```
 
+Or everything in containers, with monitoring:
+
+```bash
+docker compose --profile stack up -d --build
+docker compose run --rm setup seed --days 30
+open http://127.0.0.1:3590     # Grafana; Prometheus :9590, Alertmanager :9593
+python3 scripts/check_stack.py # smoke test
+```
+
+The tests purge binary logs on the MySQL server they share with a running
+demo. Afterwards the demo needs `rdp resnapshot`, which makes a free fire
+drill for BinlogPurgedBeforeRead.
+
 ## Tests
 
 `pytest` runs against the real databases from `compose.yaml`, in separate
@@ -161,11 +231,16 @@ cd transform && dbt build --profiles-dir .   # 15 models, 25 tests
 - a purged binlog is reported, and a re-snapshot restores an exact copy
 - the incremental sales fact equals a full rebuild after rounds of corrections
   and deletes
+- a long open POS transaction is seen by the probe, holds extraction back, and
+  shows up as backlog
+- the alert sink records an alert once, however often Alertmanager repeats it
 
 CI runs them on SQL Server 2022, MySQL 8.4 and PostgreSQL 17, then an
 end-to-end run: a minute of live traffic, with a sync and an incremental
 `dbt build` (all tests included) every 5 seconds, a final reconciliation and a
-final build.
+final build. A second job checks the alert rules (with their unit tests) and
+the Alertmanager config, then runs the whole platform in containers and runs
+the smoke test, including every dashboard query.
 
 ## License
 

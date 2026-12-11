@@ -6,7 +6,9 @@ missing from the warehouse, rows the warehouse still has but the source
 deleted ("zombies"), and rows whose values differ.
 
 Run it when the sources are quiet, or right after a sync: a row written in
-between shows up as a difference that the next sync resolves.
+between shows up as a difference that the next sync resolves. Under live
+traffic, `recheck` looks again at just the mismatched keys after another sync:
+a key that still differs is a real problem, not a row in flight.
 """
 
 from __future__ import annotations
@@ -87,6 +89,61 @@ def run(s: Settings, wh: psycopg.Connection) -> list[TableReport]:
     finally:
         my.close()
     return reports
+
+
+RECHECK_LIMIT = 500  # keys per table; more than that is not "a few rows in flight" anyway
+
+
+def _fetch_one(cur, sql: str, params: tuple) -> dict | None:
+    cur.execute(sql, params)
+    row = cur.fetchone()
+    if row is not None:
+        row = dict(row)
+        row.pop("rv", None)
+    return row
+
+
+def recheck(s: Settings, wh: psycopg.Connection, reports: list[TableReport]) -> list[TableReport]:
+    """Compares only the keys `reports` flagged, against fresh reads of both sides."""
+    out = []
+    ms, my = mssql(s), mysql(s)
+    try:
+        for r in reports:
+            keys_cols = (extract_pos.TABLES if r.source == "pos" else cdc_shop.TABLES)[r.table]
+            flagged = sorted({*r.missing, *r.zombies, *r.different})
+            again = TableReport(r.source, r.table, r.source_rows, r.warehouse_rows)
+            for key in flagged[:RECHECK_LIMIT]:
+                pk = json.loads(key)
+                where = " and ".join(f"{c} = %s" for c in keys_cols)
+                params = tuple(pk[c] for c in keys_cols)
+                if r.source == "pos":
+                    src = _fetch_one(ms.cursor(as_dict=True), f"select * from dbo.{r.table} where {where}", params)
+                    ms.commit()
+                else:
+                    src = _fetch_one(
+                        my.cursor(pymysql.cursors.DictCursor), f"select * from `{r.table}` where {where}", params
+                    )
+                    my.commit()
+                hit = wh.execute(
+                    "select row from raw.current where source = %s and table_name = %s and pk = %s::jsonb and not deleted",
+                    (r.source, r.table, key),
+                ).fetchone()
+                if src is not None and hit is None:
+                    again.missing.append(key)
+                elif src is None and hit is not None:
+                    again.zombies.append(key)
+                elif src is not None and _fingerprint(src) != _fingerprint(hit[0]):
+                    again.different.append(key)
+            # past the limit, keys are not rechecked and keep counting as mismatched
+            for key in flagged[RECHECK_LIMIT:]:
+                (again.missing if key in r.missing else again.zombies if key in r.zombies else again.different).append(
+                    key
+                )
+            out.append(again)
+    finally:
+        ms.close()
+        my.close()
+    return out
 
 
 def summary(reports: list[TableReport]) -> str:

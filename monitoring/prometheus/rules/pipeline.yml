@@ -1,0 +1,123 @@
+# Every alert names what is affected and links to its runbook (docs/runbooks/).
+# Severity: critical = numbers people use are wrong or going stale now;
+#           warning  = heading there, act within the hour.
+groups:
+  - name: sources
+    rules:
+      - alert: SourceDown
+        expr: rdp_source_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.source }} database is not answering"
+          impact: "No new {{ $labels.source }} data reaches the warehouse; sales dashboards freeze at the last sync."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/source-down.md
+
+      - alert: LongTransactionOnPOS
+        expr: rdp_mssql_oldest_transaction_seconds > 120
+        for: 1m
+        labels: {severity: warning, source: pos}
+        annotations:
+          summary: "A POS write transaction has been open for {{ $value | humanizeDuration }}"
+          impact: "Extraction cannot read past MIN_ACTIVE_ROWVERSION(): store sales stop arriving although every sync succeeds."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/long-transaction.md
+
+      - alert: DeadlocksOnPOS
+        expr: increase(rdp_mssql_deadlocks[10m]) > 5  # increase() extrapolates: 3 real deadlocks read as ~3.5
+        labels: {severity: warning, source: pos}
+        annotations:
+          summary: "{{ $value | humanize }} deadlocks on the POS SQL Server in 10 minutes"
+          impact: "Tills retry or fail sales; the extractor itself never takes locks (READ_COMMITTED_SNAPSHOT)."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/deadlocks.md
+
+  - name: pipeline
+    rules:
+      - alert: PipelineDown
+        expr: up{job="pipeline"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The pipeline process is not running (metrics endpoint unreachable)"
+          impact: "Nothing is synced, built or reconciled; every other pipeline alert goes blind."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/pipeline-down.md
+
+      - alert: PipelineStalled
+        expr: time() - rdp_last_success_timestamp_seconds > 120
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "No successful {{ $labels.source }} sync for {{ $value | humanizeDuration }}"
+          impact: "{{ $labels.source }} data in the warehouse is getting older by the minute."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/pipeline-stalled.md
+
+      - alert: SyncFailing
+        expr: rate(rdp_sync_runs_total{status="failed"}[5m]) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.source }} syncs are failing"
+          impact: "Retries keep the data moving if the failures are intermittent; see PipelineStalled if not."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/pipeline-stalled.md
+
+      - alert: BinlogPurgedBeforeRead
+        expr: rdp_cdc_binlog_gone == 1
+        labels: {severity: critical, source: shop}
+        annotations:
+          summary: "The binlog file the shop checkpoint needs has been purged"
+          impact: "Online orders stop arriving, and changes in the purged range can only be recovered by a re-snapshot."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/binlog-purged.md
+
+      - alert: CDCLagHigh
+        expr: rdp_cdc_lag_bytes > 50e6
+        for: 5m
+        labels: {severity: warning, source: shop}
+        annotations:
+          summary: "Shop CDC is {{ $value | humanize1024 }}B behind the binlog"
+          impact: "Online orders arrive late; if the lag outlives binlog retention, it becomes BinlogPurgedBeforeRead."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/lag.md
+
+      - alert: POSBacklogHigh
+        expr: sum(rdp_backlog_rows) > 5000
+        for: 5m
+        labels: {severity: warning, source: pos}
+        annotations:
+          summary: "{{ $value }} committed POS rows are waiting to be extracted"
+          impact: "Store sales arrive late."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/lag.md
+
+  - name: data
+    rules:
+      - alert: WarehouseMismatch
+        # reconciliation already ignores rows in flight; 5 minutes spans at least two runs agreeing
+        expr: sum by (table) (rdp_reconcile_mismatched_rows) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} rows of {{ $labels.table }} differ between source and warehouse"
+          impact: "Reports built on {{ $labels.table }} are wrong, not just late."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/warehouse-mismatch.md
+
+      - alert: ReconcileNotRunning
+        expr: time() - rdp_reconcile_last_run_timestamp_seconds > 900
+        labels: {severity: warning}
+        annotations:
+          summary: "Reconciliation has not completed for {{ $value | humanizeDuration }}"
+          impact: "A silent data loss would go unnoticed."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/warehouse-mismatch.md
+
+      - alert: DbtBuildFailing
+        expr: rdp_dbt_last_build_ok == 0
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: "dbt build is failing ({{ with query \"rdp_dbt_failed_nodes{resource_type='test'}\" }}{{ . | first | value }}{{ end }} tests)"
+          impact: "Marts keep their last good state; raw data keeps flowing."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/dbt-failing.md
+
+      - alert: MartsStale
+        expr: time() - rdp_dbt_last_success_timestamp_seconds > 900
+        labels: {severity: critical}
+        annotations:
+          summary: "Marts have not been rebuilt for {{ $value | humanizeDuration }}"
+          impact: "Dashboards and reports show numbers that are at least 15 minutes old."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/dbt-failing.md

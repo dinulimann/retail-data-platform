@@ -7,7 +7,7 @@ import logging
 import sys
 import time
 
-from . import cdc_shop, db, extract_pos, reconcile
+from . import alert_sink, cdc_shop, db, extract_pos, monitor, reconcile
 from .config import load
 from .generator import Generator
 
@@ -92,6 +92,15 @@ def cmd_reconcile(s, args) -> None:
         raise SystemExit(1)
 
 
+def cmd_run(s, args) -> None:
+    _wait_for_sources(s)
+    monitor.run(s, args.metrics_port, monitor.Timers(args.sync_every, args.dbt_every, args.reconcile_every))
+
+
+def cmd_alert_sink(s, args) -> None:
+    alert_sink.serve(s, args.port)
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="rdp", description=__doc__)
@@ -110,6 +119,13 @@ def main(argv: list[str] | None = None) -> None:
     sy.add_argument("--every", type=float, default=0, help="repeat every N seconds")
     sub.add_parser("resnapshot", help="recover the shop stream after the binlog was purged")
     sub.add_parser("reconcile", help="compare every source row with the warehouse; exit 1 on any mismatch")
+    rn = sub.add_parser("run", help="the pipeline: sync, dbt, reconcile on timers, with Prometheus metrics")
+    rn.add_argument("--metrics-port", type=int, default=9598)
+    rn.add_argument("--sync-every", type=float, default=10)
+    rn.add_argument("--dbt-every", type=float, default=60)
+    rn.add_argument("--reconcile-every", type=float, default=120)
+    al = sub.add_parser("alert-sink", help="receive Alertmanager webhooks into ops.alerts")
+    al.add_argument("--port", type=int, default=9599)
     args = p.parse_args(argv)
     s = load()
     {
@@ -119,6 +135,8 @@ def main(argv: list[str] | None = None) -> None:
         "sync": cmd_sync,
         "resnapshot": cmd_resnapshot,
         "reconcile": cmd_reconcile,
+        "run": cmd_run,
+        "alert-sink": cmd_alert_sink,
     }[args.cmd](s, args)
 
 

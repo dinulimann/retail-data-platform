@@ -112,21 +112,25 @@ def _to_change(table: str, r: dict) -> Change:
 
 
 def backlog(s: Settings, wh: psycopg.Connection) -> dict[str, int]:
-    """Rows committed in the source but not yet landed, per table (used by the metrics exporter)."""
+    """Committed rows past the checkpoint, per table (used by the metrics exporter).
+
+    No upper bound here: under READ_COMMITTED_SNAPSHOT the count sees committed
+    rows only, including those a long transaction keeps the extractor from
+    reading yet. Backlog rising while nothing is read is that situation's
+    signature.
+    """
     conn = mssql(s)
     try:
         cur = conn.cursor(as_dict=True)
-        cur.execute("select cast(min_active_rowversion() as bigint) as hi")
-        hi = int(cur.fetchone()["hi"])
         out = {}
         for table in [*TABLES, DELETES]:
             last = int((checkpoint(wh, SOURCE, table) or {}).get("rv", 0))
             cur.execute(
-                f"""select count_big(*) as n from dbo.{table}
-                     where rv > cast(cast(%d as bigint) as binary(8)) and rv < cast(cast(%d as bigint) as binary(8))""",
-                (last, hi),
+                f"select count_big(*) as n from dbo.{table} where rv > cast(cast(%d as bigint) as binary(8))",
+                (last,),
             )
             out[table] = int(cur.fetchone()["n"])
+        conn.commit()
         return out
     finally:
         conn.close()
