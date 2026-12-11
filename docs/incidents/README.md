@@ -17,7 +17,10 @@ action items.
 | [06](INC-06-schema-change.md) | New column with a default | SourceSchemaChanged | 24 s (was 341 s) | DDL was invisible to the pipeline |
 | [07](INC-07-deadlock-storm.md) | Deadlock storm on the POS | DeadlocksOnPOS | 17 s | — |
 
-Every drill ends with reconciliation reporting 0 differing rows.
+Every drill ends with reconciliation reporting 0 differing rows. The times
+above are from a local run; [drill-report-ci.md](drill-report-ci.md) is the
+full timeline of a CI run on SQL Server 2022, where all seven passed (each push
+publishes a new one in the job summary).
 
 Run them yourself:
 

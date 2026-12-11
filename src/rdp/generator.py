@@ -346,7 +346,9 @@ class Generator:
                     elif status == "shipped" and r < 0.8:
                         cur.execute("update orders set status='delivered', updated_at=%s where id=%s", (now, oid))
                         moved["delivered"] += 1
-                    elif status == "delivered" and r < 0.03:
+                    # Whether an order comes back is a property of the order (about 1 in 33), not a draw
+                    # repeated on every call: called every second, a 3% draw would refund nearly everything.
+                    elif status == "delivered" and oid % 33 == 0 and r < 0.2:
                         cur.execute("update orders set status='refunded', updated_at=%s where id=%s", (now, oid))
                         moved["refunded"] += 1
                 if self.rnd.random() < 0.3:

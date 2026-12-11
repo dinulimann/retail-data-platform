@@ -5,6 +5,8 @@ sales in **SQL Server**, an online shop and warehouse stock in **MySQL**, and a
 **PostgreSQL** warehouse that has to stay an exact copy of both while they keep
 changing.
 
+![Pipeline operations dashboard during the incident drills: syncs, lag, long transactions, deadlocks and the alert timeline](docs/img/pipeline.png)
+
 The project was built in stages, each pushed with green CI.
 
 | Stage | What | Status |
@@ -119,6 +121,8 @@ fails.
 customer addresses become type 2 tables without snapshots. Prices are valid
 from the moment they landed (the POS keeps no timestamp on products), so they
 are accurate to the sync interval, and the model says so.
+
+![Sales dashboard built on the marts](docs/img/sales.png)
 
 **Tests that check the business, not just the schema.** Besides keys and
 accepted values:

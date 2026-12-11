@@ -114,6 +114,10 @@ def table(title, target, desc="", overrides=None):
     }
 
 
+def IDR(column: str) -> dict:  # noqa: N802 - reads like a unit
+    return {"matcher": {"id": "byName", "options": column}, "properties": [{"id": "unit", "value": "currencyIDR"}]}
+
+
 def bars(title, target, unit="none", desc=""):
     return {
         "type": "barchart",
@@ -341,11 +345,12 @@ def sales() -> dict:
     L.row("Trend")
     L.add(
         series(
-            "Daily revenue by channel",
+            "Daily revenue by channel (complete days)",
             [
                 sql(
-                    """select business_date::timestamp as time, channel, sum(revenue) as revenue
-             from marts.fct_daily_sales where $__timeFilter(business_date::timestamp)
+                    f"""select business_date::timestamp as time, channel, sum(revenue) as revenue
+             from marts.fct_daily_sales
+            where $__timeFilter(business_date::timestamp) and business_date < {today}  -- today is partial
             group by 1, 2 order by 1""",
                     "time_series",
                 )
@@ -386,11 +391,13 @@ def sales() -> dict:
     )
     L.add(
         table(
-            "Low stock",
+            "Stock running out first",
             sql(
-                """select warehouse, sku, product_name as product, on_hand, days_of_cover as "days of cover"
-             from marts.fct_stock where is_low order by days_of_cover nulls last, on_hand limit 50"""
+                """select warehouse, sku, product_name as product, on_hand as "on hand",
+                  days_of_cover as "days of cover", case when is_low then 'LOW' else '' end as flag
+             from marts.fct_stock order by days_of_cover nulls last, on_hand limit 50"""
             ),
+            "Ordered by days of cover at the last 14 days' online pace. LOW = under 20 units.",
         ),
         12,
         10,
@@ -399,11 +406,12 @@ def sales() -> dict:
         table(
             "Refunds and voids, last 7 days",
             sql(
-                f"""select business_date as date, store_code as store, sum(refunded) as refunded,
+                f"""select business_date::text as date, store_code as store, sum(refunded) as refunded,
                    sum(voided_receipts) as "voided receipts"
               from marts.fct_daily_sales where business_date > {today} - 7
              group by 1, 2 having sum(refunded) > 0 or sum(voided_receipts) > 0 order by 1 desc, 3 desc"""
             ),
+            overrides=[IDR("refunded")],
         ),
         12,
         9,
@@ -412,11 +420,15 @@ def sales() -> dict:
         table(
             "Price changes (type 2 history)",
             sql(
-                """select h.valid_from as "changed at", p.sku, p.product_name as product, h.price,
-                  lag(h.price) over (partition by h.product_id order by h.valid_from) as "previous price"
-             from marts.dim_product_price_history h join marts.dim_product p using (product_id)
-            order by h.valid_from desc limit 30"""
+                """select to_char(changed_at at time zone 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI') as "changed at (WIB)",
+                  sku, product, previous_price as "was", price as "now"
+             from (select h.valid_from as changed_at, p.sku, p.product_name as product, h.price,
+                          lag(h.price) over (partition by h.product_id order by h.valid_from) as previous_price
+                     from marts.dim_product_price_history h join marts.dim_product p using (product_id)) x
+            where previous_price is not null  -- a product's first version is not a change
+            order by changed_at desc limit 30"""
             ),
+            overrides=[IDR("was"), IDR("now")],
         ),
         12,
         9,

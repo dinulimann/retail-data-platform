@@ -266,7 +266,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Daily revenue by channel",
+      "title": "Daily revenue by channel (complete days)",
       "description": "",
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -278,7 +278,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "warehouse"
           },
-          "rawSql": "select business_date::timestamp as time, channel, sum(revenue) as revenue\n             from marts.fct_daily_sales where $__timeFilter(business_date::timestamp)\n            group by 1, 2 order by 1",
+          "rawSql": "select business_date::timestamp as time, channel, sum(revenue) as revenue\n             from marts.fct_daily_sales\n            where $__timeFilter(business_date::timestamp) and business_date < (now() at time zone 'Asia/Jakarta')::date  -- today is partial\n            group by 1, 2 order by 1",
           "format": "time_series",
           "refId": "A",
           "editorMode": "code",
@@ -416,8 +416,8 @@
     },
     {
       "type": "table",
-      "title": "Low stock",
-      "description": "",
+      "title": "Stock running out first",
+      "description": "Ordered by days of cover at the last 14 days' online pace. LOW = under 20 units.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "warehouse"
@@ -428,7 +428,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "warehouse"
           },
-          "rawSql": "select warehouse, sku, product_name as product, on_hand, days_of_cover as \"days of cover\"\n             from marts.fct_stock where is_low order by days_of_cover nulls last, on_hand limit 50",
+          "rawSql": "select warehouse, sku, product_name as product, on_hand as \"on hand\",\n                  days_of_cover as \"days of cover\", case when is_low then 'LOW' else '' end as flag\n             from marts.fct_stock order by days_of_cover nulls last, on_hand limit 50",
           "format": "table",
           "refId": "A",
           "editorMode": "code",
@@ -465,7 +465,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "warehouse"
           },
-          "rawSql": "select business_date as date, store_code as store, sum(refunded) as refunded,\n                   sum(voided_receipts) as \"voided receipts\"\n              from marts.fct_daily_sales where business_date > (now() at time zone 'Asia/Jakarta')::date - 7\n             group by 1, 2 having sum(refunded) > 0 or sum(voided_receipts) > 0 order by 1 desc, 3 desc",
+          "rawSql": "select business_date::text as date, store_code as store, sum(refunded) as refunded,\n                   sum(voided_receipts) as \"voided receipts\"\n              from marts.fct_daily_sales where business_date > (now() at time zone 'Asia/Jakarta')::date - 7\n             group by 1, 2 having sum(refunded) > 0 or sum(voided_receipts) > 0 order by 1 desc, 3 desc",
           "format": "table",
           "refId": "A",
           "editorMode": "code",
@@ -474,7 +474,20 @@
       ],
       "fieldConfig": {
         "defaults": {},
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "refunded"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyIDR"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,
@@ -502,7 +515,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "warehouse"
           },
-          "rawSql": "select h.valid_from as \"changed at\", p.sku, p.product_name as product, h.price,\n                  lag(h.price) over (partition by h.product_id order by h.valid_from) as \"previous price\"\n             from marts.dim_product_price_history h join marts.dim_product p using (product_id)\n            order by h.valid_from desc limit 30",
+          "rawSql": "select to_char(changed_at at time zone 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI') as \"changed at (WIB)\",\n                  sku, product, previous_price as \"was\", price as \"now\"\n             from (select h.valid_from as changed_at, p.sku, p.product_name as product, h.price,\n                          lag(h.price) over (partition by h.product_id order by h.valid_from) as previous_price\n                     from marts.dim_product_price_history h join marts.dim_product p using (product_id)) x\n            where previous_price is not null  -- a product's first version is not a change\n            order by changed_at desc limit 30",
           "format": "table",
           "refId": "A",
           "editorMode": "code",
@@ -511,7 +524,32 @@
       ],
       "fieldConfig": {
         "defaults": {},
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "was"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyIDR"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "now"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyIDR"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,
