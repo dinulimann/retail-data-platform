@@ -97,6 +97,19 @@ def cmd_run(s, args) -> None:
     monitor.run(s, args.metrics_port, monitor.Timers(args.sync_every, args.dbt_every, args.reconcile_every))
 
 
+def cmd_drill(s, args) -> None:
+    from . import drills  # only needed against the running stack
+
+    done = drills.run(s, args.names)
+    text = drills.report(done)
+    if args.report:
+        with open(args.report, "w") as f:
+            f.write(text)
+    print(text)
+    if any(d.outcome != "passed" for d in done):
+        raise SystemExit(1)
+
+
 def cmd_alert_sink(s, args) -> None:
     alert_sink.serve(s, args.port)
 
@@ -124,6 +137,9 @@ def main(argv: list[str] | None = None) -> None:
     rn.add_argument("--sync-every", type=float, default=10)
     rn.add_argument("--dbt-every", type=float, default=60)
     rn.add_argument("--reconcile-every", type=float, default=120)
+    dr = sub.add_parser("drill", help="rehearse incidents against the running compose stack")
+    dr.add_argument("names", nargs="*", help="drills to run (default: all)")
+    dr.add_argument("--report", help="write the timeline report (markdown) here")
     al = sub.add_parser("alert-sink", help="receive Alertmanager webhooks into ops.alerts")
     al.add_argument("--port", type=int, default=9599)
     args = p.parse_args(argv)
@@ -137,6 +153,7 @@ def main(argv: list[str] | None = None) -> None:
         "reconcile": cmd_reconcile,
         "run": cmd_run,
         "alert-sink": cmd_alert_sink,
+        "drill": cmd_drill,
     }[args.cmd](s, args)
 
 

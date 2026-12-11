@@ -68,3 +68,38 @@ jobs:
       - name: Logs on failure
         if: failure()
         run: docker compose --profile stack logs --tail 100
+
+  drills:
+    # Every incident in docs/incidents, rehearsed against the whole platform: inject the fault, wait
+    # for the alert, apply the runbook, wait for the alert to clear, reconcile the data.
+    needs: stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SYNC_EVERY: "5"
+      DBT_EVERY: "15"
+      RECONCILE_EVERY: "30"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - name: Whole platform up, with some history
+        run: |
+          docker compose --profile stack up -d --build
+          docker compose run --rm setup seed --days 2
+          python3 scripts/check_stack.py
+      - name: Drills
+        run: rdp drill --report drill-report.md
+      - name: Report
+        if: always()
+        run: cat drill-report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drill-report
+          path: drill-report.md
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile stack logs --tail 150 pipeline alert-sink

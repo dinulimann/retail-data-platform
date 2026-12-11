@@ -5,14 +5,14 @@ sales in **SQL Server**, an online shop and warehouse stock in **MySQL**, and a
 **PostgreSQL** warehouse that has to stay an exact copy of both while they keep
 changing.
 
-The project is being built in stages. Each stage is pushed with green CI.
+The project was built in stages, each pushed with green CI.
 
 | Stage | What | Status |
 |---|---|---|
 | 1 | Extract and load: SQL Server incremental by rowversion, MySQL CDC from the binlog, exactly-once landing, reconciliation | done |
 | 2 | dbt models: unified sales, stock, price and customer history, tests | done |
 | 3 | Monitoring: metrics, alerts, Grafana dashboards, runbooks | done |
-| 4 | Rehearsed incidents: injected failures, detection, recovery, RCA write-ups | next |
+| 4 | Rehearsed incidents: injected failures, detection, recovery, RCA write-ups | done |
 
 ## Stage 1: getting the data out, without losing or doubling a row
 
@@ -166,7 +166,7 @@ run now syncs and re-checks only the flagged keys, up to three times. Six runs
 under heavy traffic reported 0, and the alert additionally needs two runs to
 agree.
 
-**13 alert rules, unit-tested.** `promtool test rules` replays series and
+**14 alert rules, unit-tested.** `promtool test rules` replays series and
 checks when each alert fires, and when it must stay quiet. One test caught a
 threshold that `increase()` extrapolation crossed with 3 real deadlocks.
 Alertmanager suppresses consequences while their cause is firing:
@@ -185,7 +185,45 @@ not to do (for example, never move the checkpoint past a long transaction).
   BinlogPurgedBeforeRead fired 15 s later. The runbook's three commands fixed
   it, and it resolved 30 s after that.
 
-Stage 4 turns these into scripted drills.
+
+## Stage 4: rehearsed incidents
+
+`rdp drill` runs seven incidents against the live platform. Each one injects a
+real fault, waits for the alert its runbook is written for, applies the
+runbook's fix, waits for the alert to resolve, then reconciles the data. Every
+step is timestamped. The `drills` CI job runs all seven on every push and
+publishes the timelines.
+
+| Incident | Alert | Detected after |
+|---|---|---:|
+| Shop database down | SourceDown | 74 s |
+| A till holds a transaction open | LongTransactionOnPOS | 207 s |
+| Binlog purged during an outage | BinlogPurgedBeforeRead | 18 s after restart |
+| Pipeline killed mid-load, three times | none: absorbed, by design | — |
+| Till firmware prints wrong totals | DbtBuildFailing | 216 s (test fails at 18 s) |
+| Shop adds a column with a default | SourceSchemaChanged | 24 s |
+| Deadlock storm on the POS | DeadlocksOnPOS | 17 s |
+
+Each has a blameless write-up in [docs/incidents](docs/incidents/): impact,
+timeline, detection, root cause, resolution, action items. The drills found
+five real problems, now fixed:
+
+- **A schema change was invisible.** An instant `ADD COLUMN … DEFAULT` changed
+  every customer without a single row event. Reconciliation caught it, but
+  only after 341 s. CDC now reads DDL from the binlog, and SourceSchemaChanged
+  fires in 24 s, before reconciliation would page.
+- **A late notification after recovery.** SyncFailing ("a sync failed in the
+  last 5 minutes") outlived the outage. Once SourceDown resolved and stopped
+  inhibiting it, it notified about an incident that was already over. It now
+  tracks the latest sync and clears on the first success.
+- **A metric blind in exactly its incident.** The POS backlog counted only
+  extractable rows, so it read 0 while a long transaction blocked
+  extraction. It now counts every committed row: "backlog rising, nothing
+  read" is the signature.
+- **A ledger that lied after a crash.** Runs cut off by `SIGKILL` stayed
+  `running` forever. They are now marked interrupted on restart.
+- **A 10-second stop.** The pipeline ran as PID 1 and ignored SIGTERM. Now
+  `init: true`.
 
 ## Run it
 
@@ -211,6 +249,7 @@ docker compose --profile stack up -d --build
 docker compose run --rm setup seed --days 30
 open http://127.0.0.1:3590     # Grafana; Prometheus :9590, Alertmanager :9593
 python3 scripts/check_stack.py # smoke test
+rdp drill                      # rehearse all seven incidents (~25 min)
 ```
 
 The tests purge binary logs on the MySQL server they share with a running
@@ -240,7 +279,8 @@ end-to-end run: a minute of live traffic, with a sync and an incremental
 `dbt build` (all tests included) every 5 seconds, a final reconciliation and a
 final build. A second job checks the alert rules (with their unit tests) and
 the Alertmanager config, then runs the whole platform in containers and runs
-the smoke test, including every dashboard query.
+the smoke test, including every dashboard query. A third job runs all seven
+drills against it.
 
 ## License
 

@@ -19,14 +19,15 @@ before any binlog event that follows.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import psycopg
 import pymysql
 import pymysql.cursors
 from pymysqlreplication import BinLogStreamReader
-from pymysqlreplication.event import XidEvent
+from pymysqlreplication.event import QueryEvent, XidEvent
 from pymysqlreplication.row_event import DeleteRowsEvent, UpdateRowsEvent, WriteRowsEvent
 
 from .config import Settings
@@ -45,6 +46,11 @@ TABLES: dict[str, list[str]] = {
 }
 
 
+DDL = re.compile(
+    r"^\s*(alter|create|drop|rename|truncate)\s+table\s+(?:if\s+(?:not\s+)?exists\s+)?`?(?:\w+`?\.`?)?(\w+)", re.I
+)
+
+
 class BinlogGone(RuntimeError):
     """The checkpoint points at binlog files the server has already purged."""
 
@@ -60,6 +66,9 @@ class SyncResult:
     read: int = 0
     applied: int = 0
     snapshot: bool = False
+    # DDL seen in the binlog: (table, statement). Changes that need no row events (a new column with a
+    # default, a TRUNCATE) leave the warehouse incomplete until the table is read again.
+    ddl: list[tuple[str, str]] = field(default_factory=list)
 
 
 def sync(s: Settings, wh: psycopg.Connection) -> SyncResult:
@@ -121,7 +130,7 @@ def _stream(s: Settings, wh: psycopg.Connection, pos: dict) -> SyncResult:
         log_pos=int(pos["pos"]),
         blocking=False,
         only_schemas=[s.mysql_database],
-        only_events=[WriteRowsEvent, UpdateRowsEvent, DeleteRowsEvent, XidEvent],
+        only_events=[WriteRowsEvent, UpdateRowsEvent, DeleteRowsEvent, XidEvent, QueryEvent],
         enable_logging=False,
     )
     pending: list[Change] = []  # complete transactions not yet landed
@@ -137,6 +146,15 @@ def _stream(s: Settings, wh: psycopg.Connection, pos: dict) -> SyncResult:
                     result.applied += apply_batch(wh, SOURCE, STREAM, pending, position, run_id)
                     result.read += len(pending)
                     pending = []
+                continue
+            if isinstance(event, QueryEvent):
+                m = DDL.match(event.query or "")
+                schema = event.schema.decode() if isinstance(event.schema, bytes) else event.schema
+                if m and schema == s.mysql_database and m.group(2) in TABLES:
+                    result.ddl.append((m.group(2), " ".join(event.query.split())[:300]))
+                    log.warning("DDL on shop.%s: %s", m.group(2), event.query.strip()[:300])
+                    if not txn:  # a DDL commits on its own: a safe place for the checkpoint
+                        position = {"file": reader.log_file, "pos": int(event.packet.log_pos)}
                 continue
             if event.table not in TABLES:
                 continue

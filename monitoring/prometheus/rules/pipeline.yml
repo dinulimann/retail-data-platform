@@ -51,12 +51,14 @@ groups:
           runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/pipeline-stalled.md
 
       - alert: SyncFailing
-        expr: rate(rdp_sync_runs_total{status="failed"}[5m]) > 0
-        for: 2m
+        # "the latest syncs fail", not "a sync failed in the last N minutes": the latter outlives its cause
+        # and notifies after recovery, once the alert that inhibited it has resolved (found in drill source-down)
+        expr: rdp_last_sync_ok == 0
+        for: 1m
         labels: {severity: warning}
         annotations:
           summary: "{{ $labels.source }} syncs are failing"
-          impact: "Retries keep the data moving if the failures are intermittent; see PipelineStalled if not."
+          impact: "{{ $labels.source }} data is not being updated; PipelineStalled follows if no sync succeeds for 2 minutes."
           runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/pipeline-stalled.md
 
       - alert: BinlogPurgedBeforeRead
@@ -87,6 +89,14 @@ groups:
 
   - name: data
     rules:
+      - alert: SourceSchemaChanged
+        expr: increase(rdp_cdc_ddl_total[15m]) > 0
+        labels: {severity: warning, source: shop}
+        annotations:
+          summary: "Schema change on shop.{{ $labels.table }} seen in the binlog"
+          impact: "A new column with a default, a changed type or a TRUNCATE rewrites rows without row events: the warehouse copy of {{ $labels.table }} may be incomplete until it is read again."
+          runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/schema-change.md
+
       - alert: WarehouseMismatch
         # reconciliation already ignores rows in flight; 5 minutes spans at least two runs agreeing
         expr: sum by (table) (rdp_reconcile_mismatched_rows) > 0

@@ -15,6 +15,7 @@ compose stack (`docker compose --profile stack up -d`).
 | LongTransactionOnPOS | warning | [long-transaction.md](long-transaction.md) |
 | DeadlocksOnPOS | warning | [deadlocks.md](deadlocks.md) |
 | CDCLagHigh, POSBacklogHigh | warning | [lag.md](lag.md) |
+| SourceSchemaChanged | warning | [schema-change.md](schema-change.md) |
 
 Useful everywhere:
 

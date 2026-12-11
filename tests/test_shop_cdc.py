@@ -130,3 +130,27 @@ def test_purged_binlog_is_reported_and_resnapshot_recovers(settings, fresh, wh):
 def test_sequence_numbers_follow_binlog_order():
     assert cdc_shop.seq_of("binlog.000002", 100, 0) < cdc_shop.seq_of("binlog.000002", 100, 1)
     assert cdc_shop.seq_of("binlog.000002", 999_999_999, 9) < cdc_shop.seq_of("binlog.000003", 4, 1)
+
+
+def test_ddl_is_reported_and_a_column_added_with_a_default_needs_a_resnapshot(settings, fresh, wh):
+    fresh.shop_orders(5)
+    cdc_shop.sync(settings, wh)
+    try:
+        mysql_exec(settings, "ALTER TABLE customers ADD COLUMN loyalty_tier VARCHAR(10) NOT NULL DEFAULT 'basic'")
+        r = cdc_shop.sync(settings, wh)
+        assert [t for t, _ in r.ddl] == ["customers"]
+        assert "loyalty_tier" in r.ddl[0][1]
+        assert cdc_shop.sync(settings, wh).ddl == []  # the checkpoint moved past it
+
+        # every customer now has a loyalty tier, and not one row event said so
+        stale = [x for x in reconcile.run(settings, wh) if x.table == "customers"][0]
+        assert len(stale.different) == stale.source_rows
+
+        # rows written after the DDL carry the column; the rest need reading again
+        fresh.shop_orders(3)
+        assert cdc_shop.sync(settings, wh).read > 0
+        cdc_shop.resnapshot(settings, wh)
+        assert_reconciled(settings, wh)
+    finally:
+        mysql_exec(settings, "ALTER TABLE customers DROP COLUMN loyalty_tier")
+        cdc_shop.resnapshot(settings, wh)

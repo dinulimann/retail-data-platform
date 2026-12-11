@@ -39,9 +39,11 @@ SYNC_SECONDS = Histogram(
     buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120),
 )
 LAST_SUCCESS = Gauge("rdp_last_success_timestamp_seconds", "When a sync of the source last succeeded.", ["source"])
+LAST_SYNC_OK = Gauge("rdp_last_sync_ok", "1 if the latest sync of the source succeeded.", ["source"])
 SOURCE_UP = Gauge("rdp_source_up", "1 if the source database answers.", ["source"])
 BACKLOG = Gauge("rdp_backlog_rows", "POS rows committed past the checkpoint, extractable or not.", ["table"])
 CDC_LAG = Gauge("rdp_cdc_lag_bytes", "Binlog bytes between the shop checkpoint and the server's current position.")
+DDL_SEEN = Counter("rdp_cdc_ddl", "Schema changes (DDL) seen in the shop binlog, per table.", ["table"])
 BINLOG_GONE = Gauge("rdp_cdc_binlog_gone", "1 if the binlog file the shop checkpoint needs has been purged.")
 OLDEST_TXN = Gauge(
     "rdp_mssql_oldest_transaction_seconds", "Age of the oldest open write transaction in the POS database."
@@ -72,7 +74,10 @@ def sync_pos(s: Settings, wh) -> int:
 
 
 def sync_shop(s: Settings, wh) -> int:
-    return cdc_shop.sync(s, wh).read
+    r = cdc_shop.sync(s, wh)
+    for table, _ in r.ddl:
+        DDL_SEEN.labels(table).inc()
+    return r.read
 
 
 SYNCS = {"pos": sync_pos, "shop": sync_shop}
@@ -85,6 +90,7 @@ def sync_source(s: Settings, name: str) -> bool:
             n = SYNCS[name](s, wh)
     except Exception as e:  # noqa: BLE001 - recorded and retried next cycle; ops.runs has the details
         SYNC_RUNS.labels(name, "failed").inc()
+        LAST_SYNC_OK.labels(name).set(0)
         if isinstance(e, cdc_shop.BinlogGone):
             BINLOG_GONE.set(1)
         log.error("%s sync failed: %s: %s", name, type(e).__name__, e)
@@ -92,6 +98,7 @@ def sync_source(s: Settings, name: str) -> bool:
     finally:
         SYNC_SECONDS.labels(name).observe(time.monotonic() - started)
     SYNC_RUNS.labels(name, "ok").inc()
+    LAST_SYNC_OK.labels(name).set(1)
     ROWS_READ.labels(name).inc(n)
     LAST_SUCCESS.labels(name).set_to_current_time()
     if name == "shop":
@@ -248,7 +255,21 @@ def run_reconcile(s: Settings) -> None:
         log.warning("reconcile: mismatches in %s", ", ".join(bad))
 
 
+def close_interrupted_runs(s: Settings) -> int:
+    """Runs still marked running were cut off by a crash (one pipeline per warehouse): say so in the ledger."""
+    with db.warehouse(s) as wh:
+        n = wh.execute(
+            """update ops.runs set status = 'failed', finished_at = now(),
+                      error = 'interrupted: the process stopped during this run; its batch was rolled back'
+                where status = 'running'"""
+        ).rowcount
+    if n:
+        log.warning("marked %d interrupted runs as failed", n)
+    return n
+
+
 def run(s: Settings, port: int, timers: Timers) -> None:
+    close_interrupted_runs(s)
     start_http_server(port)
     log.info(
         "metrics on :%d; sync every %ss, dbt every %ss, reconcile every %ss",
@@ -263,6 +284,8 @@ def run(s: Settings, port: int, timers: Timers) -> None:
         # "last success" starts at process start: staleness alerts get a grace period, not a false page,
         # and a source that never syncs still alerts once the grace period is over
         LAST_SUCCESS.labels(name).set_to_current_time()
+    for table in cdc_shop.TABLES:
+        DDL_SEEN.labels(table)  # from 0, so increase() sees the first DDL
     DBT_LAST_SUCCESS.set_to_current_time()
     RECON_LAST.set_to_current_time()
     next_dbt = next_recon = 0.0

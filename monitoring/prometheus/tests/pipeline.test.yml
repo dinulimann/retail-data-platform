@@ -85,3 +85,36 @@ tests:
               summary: 7.583 deadlocks on the POS SQL Server in 10 minutes
               impact: Tills retry or fail sales; the extractor itself never takes locks (READ_COMMITTED_SNAPSHOT).
               runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/deadlocks.md
+
+  - name: a DDL in the binlog warns at once, and stops warning 15 minutes later
+    interval: 1m
+    input_series:
+      - series: rdp_cdc_ddl_total{table="customers"}
+        values: 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+    alert_rule_test:
+      - {eval_time: 1m, alertname: SourceSchemaChanged, exp_alerts: []}
+      - eval_time: 2m
+        alertname: SourceSchemaChanged
+        exp_alerts:
+          - exp_labels: {severity: warning, source: shop, table: customers}
+            exp_annotations:
+              summary: Schema change on shop.customers seen in the binlog
+              impact: "A new column with a default, a changed type or a TRUNCATE rewrites rows without row events: the warehouse copy of customers may be incomplete until it is read again."
+              runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/schema-change.md
+      - {eval_time: 18m, alertname: SourceSchemaChanged, exp_alerts: []}
+
+  - name: sync failures alert while they last and clear on the first success (no late notification)
+    interval: 1m
+    input_series:
+      - series: rdp_last_sync_ok{source="shop"}
+        values: 1 0 0 0 1 1 1
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SyncFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, source: shop}
+            exp_annotations:
+              summary: shop syncs are failing
+              impact: shop data is not being updated; PipelineStalled follows if no sync succeeds for 2 minutes.
+              runbook_url: https://github.com/dinulimann/retail-data-platform/blob/main/docs/runbooks/pipeline-stalled.md
+      - {eval_time: 4m, alertname: SyncFailing, exp_alerts: []}
