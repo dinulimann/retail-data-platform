@@ -34,6 +34,7 @@ def settings():
     with db.warehouse(s) as wh:
         wh.execute("drop schema if exists raw cascade")
         wh.execute("drop schema if exists ops cascade")
+        wh.execute("drop schema if exists staging cascade")
         wh.execute("drop schema if exists marts cascade")
         wh.execute("drop table if exists public.schema_migrations")
     db.migrate_warehouse(s)

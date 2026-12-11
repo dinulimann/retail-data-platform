@@ -8,6 +8,10 @@ other transactions committed in the meantime. Reading up to the highest value
 would move the checkpoint past that row and lose it for good. Everything below
 MIN_ACTIVE_ROWVERSION() is committed (or rolled back) and cannot change.
 
+One bound is taken per sync and used for every table, so all tables are cut
+at the same point in the database's history. A receipt corrected while the
+sync runs is then not landed with its new lines but its old total.
+
 Deletes come from dbo.deleted_rows, filled by triggers, and are applied to the
 table they name. Their rowversion comes from the same counter, so ordering
 across tables still holds.
@@ -51,28 +55,28 @@ def sync(s: Settings, wh: psycopg.Connection, *, unsafe_upper_bound: bool = Fals
     try:
         cur = conn.cursor(as_dict=True)
         results = []
+        cur.execute("select cast(min_active_rowversion() as bigint) as hi")
+        hi = int(cur.fetchone()["hi"])
+        conn.commit()
         for table in [*TABLES, DELETES]:
-            results.append(_sync_table(s, wh, cur, table, unsafe_upper_bound))
+            bound = _unsafe_bound(cur, table) if unsafe_upper_bound else hi
+            results.append(_sync_table(s, wh, cur, table, bound))
             conn.commit()  # end the read transaction between tables
         return results
     finally:
         conn.close()
 
 
-def _upper_bound(cur, table: str, unsafe: bool) -> int:
-    if unsafe:
-        cur.execute(f"select cast(isnull(max(rv), 0) as bigint) + 1 as hi from dbo.{table}")
-    else:
-        cur.execute("select cast(min_active_rowversion() as bigint) as hi")
+def _unsafe_bound(cur, table: str) -> int:
+    cur.execute(f"select cast(isnull(max(rv), 0) as bigint) + 1 as hi from dbo.{table}")
     return int(cur.fetchone()["hi"])
 
 
-def _sync_table(s: Settings, wh: psycopg.Connection, cur, table: str, unsafe: bool) -> StreamResult:
+def _sync_table(s: Settings, wh: psycopg.Connection, cur, table: str, hi: int) -> StreamResult:
     result = StreamResult(table)
     run_id = start_run(wh, SOURCE, table)
     try:
         last = int((checkpoint(wh, SOURCE, table) or {}).get("rv", 0))
-        hi = _upper_bound(cur, table, unsafe)
         while True:
             cur.execute(
                 f"""select top ({s.batch_size}) *, cast(rv as bigint) as _rv from dbo.{table}

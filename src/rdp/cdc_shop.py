@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import psycopg
 import pymysql
@@ -150,7 +151,7 @@ def _stream(s: Settings, wh: psycopg.Connection, pos: dict) -> SyncResult:
         if e.args and e.args[0] == 1236:
             msg = (
                 f"binlog position {pos['file']}:{pos['pos']} is no longer on the server ({e.args[1]}). "
-                "Changes in between are lost to CDC: take a new snapshot (rdp resnapshot shop)."
+                "Changes in between are lost to CDC: take a new snapshot (rdp resnapshot)."
             )
             finish_run(wh, run_id, result.read, result.applied, error=msg)
             raise BinlogGone(msg) from e
@@ -166,7 +167,7 @@ def _stream(s: Settings, wh: psycopg.Connection, pos: dict) -> SyncResult:
 def _changes(event, log_file: str) -> list[Change]:
     keys = TABLES[event.table]
     end = int(event.packet.log_pos)
-    ts = None
+    ts = datetime.fromtimestamp(event.timestamp, UTC)  # when the source committed the statement
     out = []
     for i, r in enumerate(event.rows, start=1):
         seq = seq_of(log_file, end, i)

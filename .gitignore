@@ -10,3 +10,4 @@ dbt_packages/
 logs/
 .DS_Store
 .ruff_cache/
+.user.yml

@@ -1,0 +1,14 @@
+# Connection comes from the environment, so the same project runs against the
+# demo warehouse (dw), the test warehouse (dw_test) and inside compose.
+lumbung:
+  target: "{{ env_var('DBT_TARGET', 'dev') }}"
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DW_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('DW_PORT', '5596') | int }}"
+      user: "{{ env_var('DW_USER', 'dw') }}"
+      password: "{{ env_var('DW_PASSWORD', 'dw') }}"
+      dbname: "{{ env_var('DW_DBNAME', 'dw') }}"
+      schema: analytics
+      threads: 4

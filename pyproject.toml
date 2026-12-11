@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-timeout>=2.3", "ruff>=0.8"]
+transform = ["dbt-core>=1.10,<2", "dbt-postgres>=1.9,<2"]
 
 [project.scripts]
 rdp = "rdp.cli:main"

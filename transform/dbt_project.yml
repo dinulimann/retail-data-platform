@@ -1,0 +1,16 @@
+name: lumbung
+version: "1.0.0"
+profile: lumbung
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+clean-targets: ["target"]
+
+models:
+  lumbung:
+    staging:
+      +schema: staging
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table

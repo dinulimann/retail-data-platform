@@ -1,0 +1,70 @@
+version: 2
+
+models:
+  - name: fct_sales_lines
+    description: >
+      One row per line sold, in stores and online. A store receipt is a sale
+      whatever its status (voids are kept, flagged); an online order becomes a
+      sale when it is paid. Incremental, keyed by sale.
+    data_tests:
+      - unique_combination:
+          arguments: {columns: [sale_key, line_no]}
+    columns:
+      - name: sale_key
+        description: "'pos-<sale_id>' or 'web-<order_id>'"
+        data_tests: [not_null]
+      - name: channel
+        data_tests:
+          - accepted_values: {arguments: {values: [store, online]}}
+      - name: store_code
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_store'), field: store_code}}
+      - name: product_id
+        description: Online SKUs are typed by hand; they resolve after normalisation (see assert_online_skus_resolve).
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_product'), field: product_id}}
+      - name: status
+        data_tests:
+          - accepted_values: {arguments: {values: [completed, voided, paid, shipped, delivered, refunded]}}
+      - name: qty
+        data_tests: [not_null]
+      - name: business_date
+        description: Local calendar date of the store (WIB/WITA/WIT); Jakarta date of payment for online orders.
+        data_tests: [not_null]
+
+  - name: fct_daily_sales
+    data_tests:
+      - unique_combination:
+          arguments: {columns: [business_date, store_code, category]}
+
+  - name: fct_stock
+    data_tests:
+      - unique_combination:
+          arguments: {columns: [warehouse, sku]}
+    columns:
+      - name: on_hand
+        data_tests: [not_null]
+
+  - name: dim_store
+    columns:
+      - name: store_code
+        data_tests: [unique, not_null]
+
+  - name: dim_product
+    columns:
+      - name: product_id
+        data_tests: [unique, not_null]
+      - name: sku
+        data_tests: [unique, not_null]
+
+  - name: dim_product_price_history
+    data_tests:
+      - unique_combination:
+          arguments: {columns: [product_id, valid_from]}
+      - one_current_version:
+          arguments: {key: product_id}
+
+  - name: dim_customer_history
+    data_tests:
+      - one_current_version:
+          arguments: {key: customer_id}

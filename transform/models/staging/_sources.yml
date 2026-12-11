@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Landing zone written by the rdp extractors (see warehouse/migrations).
+    schema: raw
+    tables:
+      - name: current
+        description: Latest version of every source row; deletes are tombstones (deleted = true).
+        loaded_at_field: updated_at
+        freshness:
+          warn_after: { count: 15, period: minute }
+          error_after: { count: 60, period: minute }
+      - name: changes
+        description: Every change read from the sources, append-only, in source order (seq).
